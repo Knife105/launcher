@@ -117,14 +117,8 @@ pub fn inject_hook(app: &tauri::AppHandle, game_pid: i32) {
             );
             return;
         }
-        let injected = dll_syringe::process::OwnedProcess::from_pid(game_pid as u32)
-            .map_err(|e| e.to_string())
-            .and_then(|process| {
-                dll_syringe::Syringe::for_process(process)
-                    .inject(&path)
-                    .map(|_| ())
-                    .map_err(|e| e.to_string())
-            });
+        let injected = crate::injector::load_library_into(game_pid as u32, &path)
+            .map_err(|e| e.to_string());
         match injected {
             Ok(()) => log::info!("[wine_overlay] omp-wine.dll injected into game {}", game_pid),
             Err(e) => log::warn!(

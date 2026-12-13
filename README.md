@@ -11,7 +11,7 @@ Just download it from [Releases](https://github.com/openmultiplayer/launcher/rel
 
 ### For all OSes:
 
-- Install [nightly version](https://rust-lang.github.io/rustup/concepts/channels.html) of rust toolchain
+- Install the [stable](https://rust-lang.github.io/rustup/concepts/channels.html) rust toolchain and its `i686-pc-windows-msvc` target (`rustup target add i686-pc-windows-msvc`)
 - Install [NodeJS](https://nodejs.org/en/download) and `npm` (or `yarn` or anything else)  
   **Note**: Please make sure you are not using node v20.6, anything else, lower or higher, should work fine.
 - Clone repository:

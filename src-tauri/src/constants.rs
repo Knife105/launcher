@@ -19,6 +19,8 @@ pub const OMP_EXTRA_INFO_UPDATE_COOLDOWN_SECS: u64 = 3;
 
 pub const INJECTION_MAX_RETRIES: u32 = 5;
 pub const INJECTION_RETRY_DELAY_MS: u64 = 500;
+// How long to wait for a game that is still starting before giving up
+pub const INJECTION_VORBIS_WAIT_SECS: u64 = 120;
 
 pub const UDP_BUFFER_SIZE: usize = 1500;
 pub const PROCESS_MODULE_BUFFER_SIZE: usize = 1024;
