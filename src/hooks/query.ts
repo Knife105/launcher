@@ -14,6 +14,13 @@ export const useQuery = () => {
 
   useEffect(() => {
     selectedServer.current = selected;
+    // Launching a game clears the selection (utils/game.ts) but left this
+    // timer querying that server every second for as long as the launcher
+    // runs, which is now the whole game session (ipc.rs keeps it alive)
+    if (!selected && queryTimer.current) {
+      clearInterval(queryTimer.current);
+      queryTimer.current = null;
+    }
   }, [selected]);
 
   useEffect(() => {
