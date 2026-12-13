@@ -74,7 +74,11 @@ pub async fn run_samp(
             inject_dll(p.id(), dll_path, 0, false)?;
             info!("[run_samp] omp_file.is_empty(): {}", omp_file.is_empty());
             if !omp_file.is_empty() {
-                inject_dll(p.id(), omp_file, 0, false)
+                inject_dll(p.id(), omp_file, 0, false)?;
+                // Before omp-client even connects: closing the launcher right
+                // after starting the game must not take the F9 browser with it
+                crate::ipc::track_game(p.id());
+                Ok(())
             } else {
                 Ok(())
             }

@@ -215,12 +215,19 @@ const WindowTitleBar = memo(() => {
     appWindow.toggleMaximize();
   }, []);
 
-  const handleClose = useCallback(() => {
+  const handleClose = useCallback(async () => {
     if (IN_GAME) {
       invoke("send_message_to_game", {
         id: IN_GAME_PROCESS_ID,
         message: "close_overlay",
       });
+    } else {
+      // While a game started from here runs, closing only hides the launcher:
+      // the in-game browser (F9) lives in this process (ipc.rs)
+      const keptForGame = await invoke<boolean>("keep_running_for_game").catch(
+        () => false
+      );
+      if (keptForGame) return;
     }
 
     setTimeout(

@@ -12,7 +12,7 @@ use winreg::{enums::HKEY_CURRENT_USER, RegKey};
 
 use super::ID;
 
-pub fn register<F: FnMut(String) + Send + 'static>(scheme: &str, handler: F) -> Result<()> {
+pub fn register<F: FnMut(String) -> bool + Send + 'static>(scheme: &str, handler: F) -> Result<()> {
     listen(handler)?;
 
     let hkcu = RegKey::predef(HKEY_CURRENT_USER);
@@ -52,7 +52,7 @@ pub fn register<F: FnMut(String) + Send + 'static>(scheme: &str, handler: F) -> 
 //     Ok(())
 // }
 
-pub fn listen<F: FnMut(String) + Send + 'static>(mut handler: F) -> Result<()> {
+pub fn listen<F: FnMut(String) -> bool + Send + 'static>(mut handler: F) -> Result<()> {
     std::thread::spawn(move || {
         let listener =
             LocalSocketListener::bind(ID.get().expect("listen() called before prepare()").as_str())
@@ -70,7 +70,10 @@ pub fn listen<F: FnMut(String) + Send + 'static>(mut handler: F) -> Result<()> {
             };
             buffer.pop();
 
-            handler(buffer);
+            if handler(buffer) {
+                // prepare() in the new instance waits for this and exits
+                let _ = conn.get_mut().write_all(HANDLED_REPLY);
+            }
         }
     });
 
@@ -102,9 +105,32 @@ pub fn prepare(identifier: &str) {
             );
         };
         let _ = conn.write_all(b"\n");
+
+        // The primary answers only when it took over (its window was hidden
+        // while a game runs): then this instance is not needed. Otherwise it
+        // just hangs up and this instance starts as it always did.
+        if primary_took_over(conn) {
+            std::process::exit(0);
+        }
     };
     ID.set(identifier.to_string())
         .expect("prepare() called more than once with different identifiers.");
+}
+
+const HANDLED_REPLY: &[u8] = b"handled\n";
+const PRIMARY_REPLY_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(2);
+
+fn primary_took_over(conn: LocalSocketStream) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let mut reply = String::new();
+        let _ = BufReader::new(conn).read_line(&mut reply);
+        let _ = tx.send(reply);
+    });
+    matches!(
+        rx.recv_timeout(PRIMARY_REPLY_TIMEOUT),
+        Ok(reply) if reply.as_bytes() == HANDLED_REPLY
+    )
 }
 
 /// Send a dummy keypress event so AllowSetForegroundWindow can succeed

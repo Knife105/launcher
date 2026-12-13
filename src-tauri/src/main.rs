@@ -231,8 +231,17 @@ async fn run_tauri_app() -> Result<()> {
             commands::extract_7z,
             commands::copy_files_to_gtasa,
             query::query_server,
-            ipc::send_message_to_game
+            ipc::send_message_to_game,
+            ipc::keep_running_for_game
         ])
+        // Alt+F4 on the main window (the title bar button uses keep_running_for_game)
+        .on_window_event(|event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event.event() {
+                if ipc::hide_main_until_games_exit(event.window()) {
+                    api.prevent_close();
+                }
+            }
+        })
         .run(tauri_context());
 
     match builder_result {
@@ -284,6 +293,10 @@ fn setup_tauri_app(app: &mut tauri::App) -> std::result::Result<(), Box<dyn std:
     setup_deeplinks(handle.clone())?;
 
     ipc::init_ipc(handle);
+    // Listen from the start, not only after launching a game from here: a
+    // game started earlier (or by a launcher that has since closed) gets its
+    // F9 browser back as soon as the launcher is opened again
+    ipc::ensure_listening();
     Ok(())
 }
 
@@ -294,12 +307,16 @@ fn setup_deeplinks(
     let handle_omp = handle.clone();
     let handle_samp = handle.clone();
 
+    // Another launcher was started: if this one only hid its window for a
+    // running game, show it again and let the new one exit (ipc.rs)
     deeplink::register(DEEPLINK_SCHEME_OMP, move |request| {
         info!("Received OMP deeplink: {}", request);
         if let Ok(mut uri_value) = URI_SCHEME_VALUE.lock() {
             *uri_value = request.clone();
         }
+        let restored = ipc::restore_main(&handle_omp);
         let _ = handle_omp.emit_all("scheme-request-received", &request);
+        restored
     })?;
 
     deeplink::register(DEEPLINK_SCHEME_SAMP, move |request| {
@@ -307,7 +324,9 @@ fn setup_deeplinks(
         if let Ok(mut uri_value) = URI_SCHEME_VALUE.lock() {
             *uri_value = request.clone();
         }
+        let restored = ipc::restore_main(&handle_samp);
         let _ = handle_samp.emit_all("scheme-request-received", &request);
+        restored
     })?;
 
     Ok(())

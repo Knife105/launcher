@@ -24,7 +24,10 @@ static ID: OnceCell<String> = OnceCell::new();
 /// ## Platform-specific:
 ///
 /// - **macOS**: On macOS schemes must be defined in an Info.plist file, therefore this function only calls [`listen()`] without registering the scheme. This function can only be called once on macOS.
-pub fn register<F: FnMut(String) + Send + 'static>(scheme: &str, handler: F) -> Result<()> {
+///
+/// The handler returns true when this instance took over the request, so the
+/// instance that sent it can exit instead of opening a second launcher.
+pub fn register<F: FnMut(String) -> bool + Send + 'static>(scheme: &str, handler: F) -> Result<()> {
     platform_impl::register(scheme, handler)
 }
 

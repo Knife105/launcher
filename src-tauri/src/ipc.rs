@@ -23,6 +23,120 @@ static IPC_HANDLE: OnceLock<AppHandle> = OnceLock::new();
 static IPC_STARTED: AtomicBool = AtomicBool::new(false);
 static NEXT_CONNECTION_ID: AtomicU64 = AtomicU64::new(1);
 
+// The in-game browser (F9) is a window of this process, served through the
+// listener below. If the launcher exits while the game runs, omp-client keeps
+// retrying ("Attempting to reconnect to Tauri...") and F9 only shows the
+// cursor. So closing the main window while a game with omp-client is running
+// only hides it, and the launcher exits once every such game has closed.
+static MAIN_HIDDEN_FOR_GAME: AtomicBool = AtomicBool::new(false);
+static GAME_WATCHER_STARTED: AtomicBool = AtomicBool::new(false);
+const GAME_WATCH_INTERVAL: std::time::Duration = std::time::Duration::from_secs(2);
+
+#[cfg(windows)]
+mod games {
+    use once_cell::sync::Lazy;
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    use windows_sys::Win32::Foundation::{CloseHandle, HANDLE, WAIT_TIMEOUT};
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SYNCHRONIZE,
+    };
+
+    // An open handle per game: Windows cannot reuse the PID while it is held,
+    // and it says reliably whether the process has exited.
+    static GAMES: Lazy<Mutex<HashMap<u32, HANDLE>>> = Lazy::new(|| Mutex::new(HashMap::new()));
+
+    pub fn track(pid: u32) {
+        let Ok(mut games) = GAMES.lock() else {
+            return;
+        };
+        if games.contains_key(&pid) {
+            return;
+        }
+        let handle =
+            unsafe { OpenProcess(PROCESS_SYNCHRONIZE | PROCESS_QUERY_LIMITED_INFORMATION, 0, pid) };
+        if handle != 0 {
+            games.insert(pid, handle);
+        }
+    }
+
+    pub fn any_running() -> bool {
+        let Ok(mut games) = GAMES.lock() else {
+            return false;
+        };
+        games.retain(|_, handle| {
+            let running = unsafe { WaitForSingleObject(*handle, 0) } == WAIT_TIMEOUT;
+            if !running {
+                unsafe { CloseHandle(*handle) };
+            }
+            running
+        });
+        !games.is_empty()
+    }
+}
+
+/// Remembers a game that runs omp-client, so the launcher stays alive for it.
+pub fn track_game(pid: u32) {
+    #[cfg(windows)]
+    games::track(pid);
+    #[cfg(not(windows))]
+    let _ = pid;
+}
+
+fn any_game_running() -> bool {
+    #[cfg(windows)]
+    return games::any_running();
+    #[cfg(not(windows))]
+    return false;
+}
+
+/// Hides the main window instead of closing it while a game still needs the
+/// launcher. Returns false (close normally) when no such game is running.
+pub fn hide_main_until_games_exit(window: &tauri::Window) -> bool {
+    if window.label() != "main" || !any_game_running() {
+        return false;
+    }
+    if let Err(error) = window.hide() {
+        log::warn!("Could not hide the main window: {}", error);
+        return false;
+    }
+    MAIN_HIDDEN_FOR_GAME.store(true, Ordering::SeqCst);
+    log::info!("Main window hidden: the game still uses the in-game browser (F9)");
+
+    if !GAME_WATCHER_STARTED.swap(true, Ordering::SeqCst) {
+        let app = window.app_handle();
+        thread::spawn(move || loop {
+            thread::sleep(GAME_WATCH_INTERVAL);
+            if MAIN_HIDDEN_FOR_GAME.load(Ordering::SeqCst) && !any_game_running() {
+                log::info!("Every game has closed; exiting the hidden launcher");
+                app.exit(0);
+                return;
+            }
+        });
+    }
+    true
+}
+
+/// Shows the main window again if it was hidden for a game. Returns true if it was.
+pub fn restore_main(app: &AppHandle) -> bool {
+    if !MAIN_HIDDEN_FOR_GAME.swap(false, Ordering::SeqCst) {
+        return false;
+    }
+    if let Some(window) = app.get_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+    true
+}
+
+/// Called by the title bar's close button, which closes the window from the
+/// page and so never raises CloseRequested. True means "hidden, do not close".
+#[tauri::command]
+pub fn keep_running_for_game(window: tauri::Window) -> bool {
+    hide_main_until_games_exit(&window)
+}
+
 pub fn init_ipc(app_handle: AppHandle) {
     let _ = IPC_HANDLE.set(app_handle);
 }
@@ -189,6 +303,7 @@ pub fn listen_for_ipc(app_handle: AppHandle) {
                                             }
                                         }
                                         if client_pid == Some(pid) {
+                                            track_game(pid as u32);
                                             crate::wine_overlay::inject_hook(&handle, pid);
                                         }
                                         if client_pid == Some(pid) {
