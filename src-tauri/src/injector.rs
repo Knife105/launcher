@@ -98,7 +98,8 @@ pub async fn run_samp(
 
 /// Loads `dll_path` into the game. Tries straight away a few times; if the game
 /// is not ready yet, waits until it has loaded its vorbis libraries (its own
-/// imports are then in place) and tries again.
+/// imports are then in place) and tries again. That wait has no time limit, as
+/// before, since a game may be slow to start; it ends when the game exits.
 #[cfg(target_os = "windows")]
 pub fn inject_dll(child: u32, dll_path: &str) -> Result<()> {
     let mut last_error = None;
@@ -126,20 +127,19 @@ pub fn inject_dll(child: u32, dll_path: &str) -> Result<()> {
         INJECTION_MAX_RETRIES + 1
     );
 
-    let started = std::time::Instant::now();
+    // A loop, not recursion: the old recursive wait grew the stack on every
+    // retry and crashed the launcher after a minute or two
     loop {
-        if game_has_loaded_vorbis(child)? {
-            return load_library_into(child, dll_path);
+        match game_has_loaded_vorbis(child) {
+            Ok(true) => return load_library_into(child, dll_path),
+            Ok(false) => {
+                std::thread::sleep(std::time::Duration::from_millis(INJECTION_RETRY_DELAY_MS))
+            }
+            Err(e) => {
+                info!("[injector.rs] stopped waiting for {}: {}", dll_path, e);
+                return Err(last_error.unwrap_or(e));
+            }
         }
-        if started.elapsed() >= std::time::Duration::from_secs(INJECTION_VORBIS_WAIT_SECS) {
-            return Err(last_error.unwrap_or_else(|| {
-                LauncherError::Injection(format!(
-                    "the game never loaded vorbis, {} was not loaded",
-                    dll_path
-                ))
-            }));
-        }
-        std::thread::sleep(std::time::Duration::from_millis(INJECTION_RETRY_DELAY_MS));
     }
 }
 
@@ -356,17 +356,30 @@ pub fn load_library_into(pid: u32, dll_path: impl AsRef<std::path::Path>) -> Res
     Ok(())
 }
 
-/// True once gta_sa.exe has loaded a vorbis library. Fails only when the game
-/// can no longer be opened (for example because it has exited).
+/// True once gta_sa.exe has loaded a vorbis library. Fails once the game has
+/// exited or can no longer be opened.
 #[cfg(target_os = "windows")]
 fn game_has_loaded_vorbis(pid: u32) -> Result<bool> {
-    use windows_sys::Win32::Foundation::HMODULE;
+    use windows_sys::Win32::Foundation::{HMODULE, STILL_ACTIVE};
     use windows_sys::Win32::System::ProcessStatus::{
         EnumProcessModulesEx, GetModuleFileNameExW, LIST_MODULES_ALL,
     };
-    use windows_sys::Win32::System::Threading::{PROCESS_QUERY_INFORMATION, PROCESS_VM_READ};
+    use windows_sys::Win32::System::Threading::{
+        GetExitCodeProcess, PROCESS_QUERY_INFORMATION, PROCESS_VM_READ,
+    };
 
     let process = open_game(pid, PROCESS_QUERY_INFORMATION | PROCESS_VM_READ)?;
+
+    // An exited game can still be opened while anyone holds a handle to it
+    let mut exit_code = 0u32;
+    if unsafe { GetExitCodeProcess(process.0, &mut exit_code) } != 0
+        && exit_code != STILL_ACTIVE as u32
+    {
+        return Err(LauncherError::Process(format!(
+            "the game (process {}) exited with code {:#x} before it finished starting",
+            pid, exit_code
+        )));
+    }
 
     let mut modules: Vec<HMODULE> = vec![0; PROCESS_MODULE_BUFFER_SIZE];
     let mut needed = 0u32;
